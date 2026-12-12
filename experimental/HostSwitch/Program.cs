@@ -78,12 +78,28 @@ internal static class Program
                 if (Uri.CheckHostName(args[1]) == UriHostNameType.Unknown || !ValidPin(pin)) throw new Exception("Invalid peer name or certificate fingerprint");
                 Config = Config with { Peer = args[1], PeerPin = pin }; Save(); Console.WriteLine("Peer certificate pinned"); return 0;
             }
-            if (args.Length != 1 || !new[] { "identity", "serve", "take", "release", "status", "probe", "shutdown-release" }.Contains(args[0])) throw new Exception("Unsupported local command");
+            if (args.Length != 1 || !new[] { "identity", "serve", "take", "release", "status", "probe", "give", "shutdown-release" }.Contains(args[0])) throw new Exception("Unsupported local command");
             Identity = X509CertificateLoader.LoadPkcs12FromFile(Path.Combine(Folder, "identity.pfx"), null);
             if(args[0]=="identity") {
                 Console.WriteLine(JsonSerializer.Serialize(new { pin=Pin(Identity), address=Config.Address },Json));return 0;
             }
-            if (args[0] == "probe")
+            if(args[0]=="give" && OperatingSystem.IsWindows()){
+                var peer=await PeerRequest("status-v1");
+                if(peer is not {Ok:true})throw new Exception("Mac is not available");
+                if(peer.Connected){await Task.Delay(3500);if(await PeerRequest("status-v1") is {Ok:true,Connected:true}){Console.WriteLine("Already connected to Mac");return 0;}}
+                // The peer preflights its receiver, then requests release-v1 itself.
+                // Releasing early loses the rollback token and risks two releases.
+                var accepted=await PeerRequest("source-shutdown-v1");
+                if(accepted is not {Ok:true})throw new Exception("Mac did not accept handoff");
+                int stable=0;for(int n=0;n<25;n++){
+                    await Task.Delay(1500);
+                    var state=await PeerRequest("status-v1",2000,6000);
+                    stable=state is {Ok:true,Connected:true}?stable+1:0;
+                    if(stable>=4){Console.WriteLine("Mac connected and stable");return 0;}
+                }
+                throw new Exception("Mac connection could not be verified");
+            }
+             if (args[0] == "probe")
             {
                 var reply = await PeerRequest("status-v1") ?? new Reply(false, "Peer is offline or unreachable");
                 Console.WriteLine(JsonSerializer.Serialize(reply, Json));return reply.Ok ? 0 : 1;
@@ -277,7 +293,7 @@ internal static class Program
             Reply result;
             try {
                 result = command == "release" ? await Backend("release") : await SwitchFlow.Take(OperatingSystem.IsWindows(), Backend, ReleasePeer, () => Task.Delay(1000), Log, PrepareTarget,
-                    OperatingSystem.IsMacOS()?async()=>await Backend("preflight"):null);
+                    async()=>await Backend("preflight"));
             } catch(Exception e) { result=new(false,e.Message); }
             if(command=="take"&&result.Ok&&(result.Connected||result.WaitingForInput))await PrepareTarget();
             if(command=="release"&&!result.Ok&&wasConnected&&!(await Backend("status")).Connected) {

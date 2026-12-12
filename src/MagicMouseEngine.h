@@ -38,24 +38,30 @@ public:
   if(frame.buttons||frame.pointerX||frame.pointerY){StopMomentum();if(active&&frame.buttons)clicked=true;}
   if(active){pointerX+=frame.pointerX;pointerY+=frame.pointerY;pointerTravel+=std::hypot(frame.pointerX,frame.pointerY);pointerMode|=std::hypot(pointerX,pointerY)>24||pointerTravel>48;}
   if(!frame.hasContacts)return out;
-  lastContactFrame=frame.time;
+  const double contactGap=frame.time-lastContactFrame;lastContactFrame=frame.time;
   if(frame.contacts.empty()){
    if(active){double duration=frame.time-startTime;
-    if(!clicked && !pointerMode && !frame.pointerX && !frame.pointerY && mode==Mode::Scroll && settings.momentum && (duration>.05||(scrollMotionSamples>=3&&maxTravel>settings.scrollSlop*2)) && std::hypot(vx,vy)>40){tailX=vx;tailY=vy;tailAge=0;}
+    if(contactGap<=.12 && !clicked && !pointerMode && !frame.pointerX && !frame.pointerY && mode==Mode::Scroll && settings.momentum && (duration>.05||(scrollMotionSamples>=3&&maxTravel>settings.scrollSlop*2)) && std::hypot(vx,vy)>40){tailX=vx;tailY=vy;tailAge=0;}
     else if(tapBegan&&tapConfirmed&&!clicked&&!pointerMode&&mode!=Mode::Scroll&&maxTravel<settings.tapSlop&&duration>=.020&&duration<.22&&settings.taps&&(maxContacts==1||coordinated)&&(!settings.tapToClick||maxContacts>=2)){
      if(lastTapCount==maxContacts&&frame.time-lastTap<.34&&std::hypot(startX-lastTapX,startY-lastTapY)<120){out.push_back({maxContacts==1?Action::SmartZoom:Action::WindowOverview});lastTap=-10;lastTapCount=0;}
      else{lastTap=frame.time;lastTapCount=maxContacts;lastTapX=startX;lastTapY=startY;}
-    }else if(!swipeFired&&!clicked&&!pointerMode&&mode==Mode::Swipe&&settings.swipes&&duration<1.3&&std::abs(totalX)>130&&std::abs(totalX)>std::abs(totalY)*1.5){
+    }else if(contactGap<=.12&&!swipeFired&&!clicked&&!pointerMode&&mode==Mode::Swipe&&settings.swipes&&duration<1.3&&std::abs(totalX)>130&&std::abs(totalX)>std::abs(totalY)*1.5){
      out.push_back({maxContacts>=2?(totalX>0?Action::DesktopPrevious:Action::DesktopNext):(totalX>0?Action::PageBack:Action::PageForward)});lastTap=-10;
     }
    }
    active=false;swipeFired=false;swipeStart=-1;mode=Mode::Undecided;return out;
   }
+  unsigned mask=0;for(auto c:frame.contacts)if(c.id>=0&&c.id<16)mask|=1u<<c.id;
+  const bool changed=mask!=contactMask;contactMask=mask;
   StopMomentum();double x=0,y=0;for(auto c:frame.contacts){x+=c.x;y+=c.y;}x/=frame.contacts.size();y/=frame.contacts.size();
   if(!active){active=true;swipeFired=false;swipeStart=-1;swipePointerBase=0;mode=Mode::Undecided;startTime=frame.time;startX=previousX=x;startY=previousY=y;totalX=totalY=vx=vy=maxTravel=0;scrollMotionSamples=0;maxContacts=lastContacts=(int)frame.contacts.size();clicked=frame.buttons!=0;pointerX=frame.pointerX;pointerY=frame.pointerY;pointerTravel=std::hypot(pointerX,pointerY);pointerMode=pointerTravel>24;coordinated=true;tapBegan=tapConfirmed=false;for(auto c:frame.contacts){tapBegan|=c.phase==0x20||c.phase==0x30;tapConfirmed|=c.phase==0x30||c.phase==0x40;}return out;}
   for(auto c:frame.contacts)tapConfirmed|=c.phase==0x30||c.phase==0x40;
   clicked|=frame.buttons!=0;
+  if(changed&&(int)frame.contacts.size()==lastContacts){
+   previousX=x;previousY=y;totalX=totalY=vx=vy=0;swipeStart=-1;mode=Mode::Undecided;coordinated=false;tapBegan=false;lastTap=-10;return out;
+  }
   if((int)frame.contacts.size()!=lastContacts){bool added=(int)frame.contacts.size()>lastContacts;bool firstMulti=added&&maxContacts<2&&frame.contacts.size()>=2;lastContacts=(int)frame.contacts.size();maxContacts=std::max(maxContacts,lastContacts);previousX=x;previousY=y;if(firstMulti){swipeStart=-1;swipePointerBase=0;coordinated&=frame.time-startTime<.060;startX=x;startY=y;totalX=totalY=0;vx=vy=0;mode=Mode::Undecided;}return out;}
+  if(maxContacts>=2&&lastContacts<2){previousX=x;previousY=y;return out;}
   double dx=x-previousX,dy=y-previousY;previousX=x;previousY=y;totalX+=dx;totalY+=dy;maxTravel=std::max(maxTravel,std::hypot(totalX,totalY));
   // A two-finger swipe is touch motion, not a perfectly motionless mouse body.
   // Start its clock at deliberate motion, so fingers may rest before swiping.
@@ -79,7 +85,7 @@ public:
   return out;
  }
  std::vector<Event> Tick(double dt){
-  std::vector<Event> out;if(!std::isfinite(dt)||dt<=0)return out;dt=std::min(dt,.1);
+  std::vector<Event> out;if(!std::isfinite(dt)||dt<=0)return out;if(dt>.25){StopMomentum();return out;}dt=std::min(dt,.1);
   if(!settings.momentum){StopMomentum();return out;}
   if(active||(!tailX&&!tailY))return out;
   double tau=std::clamp(settings.decay,.08,.6),factor=std::exp(-dt/tau);
@@ -112,7 +118,7 @@ private:
  }
  enum class Mode{Undecided,Scroll,Swipe};Mode mode=Mode::Undecided;bool active=false,clicked=false;
  bool pointerMode=false,coordinated=true,tapBegan=false,tapConfirmed=false,swipeFired=false;double pointerX=0,pointerY=0,pointerTravel=0;
- unsigned scrollMotionSamples=0;
+ unsigned scrollMotionSamples=0,contactMask=0;
  int maxContacts=0,lastContacts=0,lastTapCount=0;double lastTime=-1,lastContactFrame=0,startTime=0,startX=0,startY=0,previousX=0,previousY=0,totalX=0,totalY=0,vx=0,vy=0,maxTravel=0;
  double swipeStart=-1,swipePointerBase=0;
  double tailX=0,tailY=0,tailAge=0,lastTap=-10,lastTapX=0,lastTapY=0;

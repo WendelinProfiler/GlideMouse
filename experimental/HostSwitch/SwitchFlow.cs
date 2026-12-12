@@ -7,7 +7,7 @@ internal static class SwitchFlow
         Func<Task<Reply?>>? prepareTarget = null, Func<Task<Reply?>>? preflight = null)
     {
         var current = await backend("status");
-        if (current.Ok && ((current.Connected && (!windows || current.DriverReady))||(!windows&&current.WaitingForInput))) return current;
+        if (current.Ok && ((current.Connected && (!windows || current.DriverReady || current.WaitingForInput))||(!windows&&current.WaitingForInput))) return current;
         if(preflight is not null) {
             var prepared=await preflight();
             if(prepared is {Ok:false})return prepared;
@@ -31,7 +31,8 @@ internal static class SwitchFlow
                 for (int check = 0; check < 4; check++) {
                     await wait(); var state = await backend("status");
                     if(!windows&&state.Ok&&state.WaitingForInput)return state;
-                    if (!state.Ok || !state.Connected || (windows && !state.DriverReady)) {
+                    if(windows && state.Ok && state.Connected && (state.WaitingForInput||state.DriverReady))taken=state;
+                    if (!state.Ok || !state.Connected || (windows && !state.DriverReady && !state.WaitingForInput)) {
                         last=new(false,"The mouse connection did not remain ready",state.Connected,state.DriverReady);
                         if(!state.Ok)return state;
                         stable=false;break;

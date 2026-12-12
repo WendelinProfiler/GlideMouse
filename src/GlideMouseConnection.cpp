@@ -21,7 +21,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR argument,int){
   DWORD exitCode=ERROR_FILE_NOT_FOUND;
   if(started){DWORD waited=WaitForSingleObject(process.hProcess,180000);if(waited==WAIT_OBJECT_0)GetExitCodeProcess(process.hProcess,&exitCode);else exitCode=ERROR_TIMEOUT;CloseHandle(process.hThread);CloseHandle(process.hProcess);}
   BLUETOOTH_DEVICE_INFO switched{};switched.dwSize=sizeof(switched);
-  bool ready=exitCode==0&&MouseConnectionState::Query(address,switched)==ERROR_SUCCESS&&switched.fConnected&&ConnectionPipe::Command(5)==ERROR_SUCCESS;
+  bool ready=exitCode==0&&MouseConnectionState::Query(address,switched)==ERROR_SUCCESS&&switched.fConnected&&switched.fAuthenticated; // take already verifies the native input channel, even while idle.
   save(L"ConnectionBusy",L"0");save(L"ConnectionMessage",ready?L"Connected":started?L"The mouse switch did not finish. Open GlideMouse Switch for details.":L"Open GlideMouse Switch to finish setting up host switching.");
   CloseHandle(mutex);return ready?0:int(exitCode?exitCode:ERROR_DEVICE_NOT_AVAILABLE);
  }

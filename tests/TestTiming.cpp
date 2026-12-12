@@ -23,5 +23,13 @@ int main(){
  e.Reset();e.Feed(two(4,0));auto rest=two(8,0);rest.pointerX=150;e.Feed(rest);assert(has(e.Feed(two(8.1,230)),Action::DesktopPrevious));
  // Mouse-body movement still cannot masquerade as a desktop gesture.
  e.Reset();e.Feed(two(9,0));auto body=two(9.1,180);body.pointerX=300;assert(!has(e.Feed(body),Action::DesktopPrevious));assert(!has(e.Feed(lift(9.2)),Action::DesktopPrevious));
+  // Losing a finger cannot promote single-contact movement to a desktop swipe.
+ e.Reset();e.Feed(two(10,0));e.Feed(one(10.03,0,0));assert(e.Feed(one(10.07,340,0)).empty());assert(e.Feed(lift(10.08)).empty());
+ // Recycled contacts must not create a centroid jump.
+ e.Reset();e.Feed(one(11,0,0));auto replacement=one(11.04,450,0);replacement.contacts[0].id=3;
+ assert(e.Feed(replacement).empty());assert(e.Feed(lift(11.09)).empty());
+ // A late lift or a suspended event loop cannot restart scrolling.
+ e.Reset();e.Feed(one(12,0,0));e.Feed(one(12.06,0,100));e.Feed(lift(13));assert(!e.Coasting());
+ e.Reset();e.Feed(one(14,0,0));e.Feed(one(14.06,0,100));e.Feed(lift(14.08));assert(e.Coasting());assert(e.Tick(1).empty()&&!e.Coasting());
  puts("PASS batched scroll timing, bounded momentum speed, touch-dropout swipe continuity, single-fire swipe, braking without accidental click and subsequent intentional tap");
 }

@@ -10,6 +10,20 @@ async Task Check(bool windows, Reply initial, Reply? source, Reply taken, Reply 
     cases++;
 }
 var idle = new Reply(true,"idle");var ready=new Reply(true,"ready",true,true);var native=new Reply(true,"native",true,false);var failed=new Reply(false,"failed");
+{
+    var calls=new List<string>();
+    var result=await SwitchFlow.Take(true,
+        action=>{calls.Add(action);return Task.FromResult(idle);},
+        ()=>{calls.Add("peer");return Task.FromResult<Reply?>(ready);},
+        ()=>Task.CompletedTask,
+        preflight:()=>{calls.Add("preflight");return Task.FromResult<Reply?>(new(false,"No Windows Bluetooth radio"));});
+    if(result.Ok||!calls.SequenceEqual(new[]{"status","preflight"}))throw new Exception("An unavailable Windows radio must never release the working source mouse");
+    cases++;
+}
+var heldIdle = new Reply(true,"HID connected, no touch yet",true,false,WaitingForInput:true);
+await Check(true,heldIdle,null,ready,ready,true,["status"]);
+await Check(true,idle,ready,heldIdle,heldIdle,true,["status","peer","take","status","status","status","status"]);
+await Check(true,idle,ready,heldIdle,idle,false,["status","peer","take","status"]);
 await Check(true,ready,null,ready,ready,true,["status"]);
 await Check(true,idle,failed,ready,ready,false,["status","peer"]);
 await Check(true,idle,null,ready,ready,true,["status","peer","take","status","status","status","status"]);

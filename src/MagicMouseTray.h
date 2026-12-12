@@ -74,7 +74,7 @@ inline ULONGLONG quickConnectAt=0;
 inline void ClickGlyph(POINT anchor){
  auto now=GetTickCount64();if(now-quickConnectAt<1500)return;
  if(Query().connected){OpenWidget(anchor);return;}
- auto started=wcstoull(Read(L"ConnectionStarted",L"0").c_str(),nullptr,10);if(Read(L"ConnectionBusy")==L"1"&&now>=started&&now-started<15000)return;
+ auto started=wcstoull(Read(L"ConnectionStarted",L"0").c_str(),nullptr,10);if(Read(L"ConnectionBusy")==L"1"&&now>=started&&now-started<180000)return;
  wchar_t module[MAX_PATH];if(!GetModuleFileNameW(nullptr,module,MAX_PATH))return;std::wstring path=module;path=path.substr(0,path.find_last_of(L"\\")+1)+L"GlideMouseConnection.exe";
  quickConnectAt=now;ShellExecuteW(nullptr,L"open",path.c_str(),L"--connect",nullptr,SW_HIDE);
 }
@@ -82,7 +82,13 @@ inline LRESULT CALLBACK WindowProc(HWND window,UINT msg,WPARAM wp,LPARAM lp){
  if(msg==taskbarCreated){added=false;Update(window,true);return 0;}
  if(msg==WM_CREATE){SetTimer(window,1,2000,nullptr);Update(window,true);return 0;}
  if(msg==WM_TIMER){Update(window);return 0;}if(msg==WM_APP+32){Update(window,true);return 0;}
- if(msg==callback){UINT action=LOWORD(lp);if(action==NIN_SELECT||action==NIN_KEYSELECT){POINT anchor{short(LOWORD(wp)),short(HIWORD(wp))};if(action==NIN_KEYSELECT)GetCursorPos(&anchor);ClickGlyph(anchor);return 0;}if(action==WM_CONTEXTMENU||action==WM_RBUTTONUP){POINT point;GetCursorPos(&point);HMENU menu=CreatePopupMenu();AppendMenuW(menu,MF_STRING,1,L"Mouse settings");bool tap=Read(L"TapToClick",L"0")==L"1";AppendMenuW(menu,MF_STRING|(tap?MF_CHECKED:0),2,L"Tap to click");AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING,3,L"Quit GlideMouse");SetForegroundWindow(window);int command=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,point.x,point.y,0,window,nullptr);DestroyMenu(menu);if(command==1)OpenWidget();else if(command==2)WritePrivateProfileStringW(L"Mouse",L"TapToClick",tap?L"0":L"1",config.c_str());else if(command==3)SetEvent(stopEvent);PostMessageW(window,WM_NULL,0,0);return 0;}}
+ if(msg==callback){UINT action=LOWORD(lp);if(action==WM_LBUTTONUP||action==NIN_SELECT||action==NIN_KEYSELECT){
+  // Some tray hosts only send button-up. Consume a paired NIN_SELECT once.
+  static ULONGLONG released=0;
+  auto now=GetTickCount64();
+  if(action==NIN_SELECT&&released&&now-released<500){released=0;return 0;}
+  released=action==WM_LBUTTONUP?now:0;
+  POINT anchor{short(LOWORD(wp)),short(HIWORD(wp))};if(action==NIN_KEYSELECT||!HIWORD(lp))GetCursorPos(&anchor);ClickGlyph(anchor);return 0;}if(action==WM_CONTEXTMENU||action==WM_RBUTTONUP){POINT point;GetCursorPos(&point);HMENU menu=CreatePopupMenu();AppendMenuW(menu,MF_STRING,1,L"Mouse settings");bool tap=Read(L"TapToClick",L"0")==L"1";AppendMenuW(menu,MF_STRING|(tap?MF_CHECKED:0),2,L"Tap to click");AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING,3,L"Quit GlideMouse");SetForegroundWindow(window);int command=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,point.x,point.y,0,window,nullptr);DestroyMenu(menu);if(command==1)OpenWidget();else if(command==2)WritePrivateProfileStringW(L"Mouse",L"TapToClick",tap?L"0":L"1",config.c_str());else if(command==3)SetEvent(stopEvent);PostMessageW(window,WM_NULL,0,0);return 0;}}
  if(msg==WM_DESTROY){GlidePopup::Destroy();Shell_NotifyIconW(NIM_DELETE,&notification);added=false;if(icon){DestroyIcon(icon);icon=nullptr;}return 0;}
  return DefWindowProcW(window,msg,wp,lp);
 }

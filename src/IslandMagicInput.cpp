@@ -14,6 +14,7 @@
 #include "MouseSettings.h"
 #include "DirectMousePointer.h"
 #include "MagicMouseEngine.h"
+#include "PrecisionTouchpadGestures.h"
 static unsigned long long eventCounts[9]{},sendFailures=0,frameCount=0,sessionStarts=0,readRetries=0,statusRetries=0;static DWORD lastInputError=0;static double maxLoopGapMs=0;static std::wstring statusPath,settingsPath;static bool tapMode=false,signedUsb=false;
 static void WriteStatus(const char* mode,bool coasting=false){
  if(statusPath.empty())return;WritePrivateProfileStringW(L"Mouse",L"InputMode",std::wstring(mode,mode+strlen(mode)).c_str(),settingsPath.c_str());WritePrivateProfileStringW(L"Mouse",L"InputHeartbeat",std::to_wstring(GetTickCount64()).c_str(),settingsPath.c_str());HANDLE f=CreateFileW(statusPath.c_str(),GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);if(f==INVALID_HANDLE_VALUE)return;
@@ -39,9 +40,17 @@ static void Emit(const std::vector<MagicMouse::Event>& events,double& remainderX
   case MagicMouse::Action::Wheel:{remainderX+=e.x;remainderY+=e.y;LONG x=LONG(std::trunc(remainderX)),y=LONG(std::trunc(remainderY));remainderX-=x;remainderY-=y;INPUT i{};i.type=INPUT_MOUSE;i.mi.dwExtraInfo=0x494d5431;if(y){i.mi.dwFlags=MOUSEEVENTF_WHEEL;i.mi.mouseData=DWORD(y);Inject(1,&i);}if(x){i.mi.dwFlags=MOUSEEVENTF_HWHEEL;i.mi.mouseData=DWORD(x);Inject(1,&i);}break;}
   case MagicMouse::Action::LeftClick:case MagicMouse::Action::RightClick:{INPUT input[2]{};for(auto& i:input){i.type=INPUT_MOUSE;i.mi.dwExtraInfo=0x494d5431;}bool right=e.action==MagicMouse::Action::RightClick;input[0].mi.dwFlags=right?MOUSEEVENTF_RIGHTDOWN:MOUSEEVENTF_LEFTDOWN;input[1].mi.dwFlags=right?MOUSEEVENTF_RIGHTUP:MOUSEEVENTF_LEFTUP;Inject(2,input);break;}
   case MagicMouse::Action::PageBack:case MagicMouse::Action::PageForward:{DWORD_PTR ignored=0;HWND target=GetForegroundWindow();if(target)SendMessageTimeoutW(target,WM_APPCOMMAND,WPARAM(target),MAKELPARAM(0,(e.action==MagicMouse::Action::PageBack?APPCOMMAND_BROWSER_BACKWARD:APPCOMMAND_BROWSER_FORWARD)),SMTO_ABORTIFHUNG,50,&ignored);break;}
-  case MagicMouse::Action::DesktopPrevious:KeyChord({VK_LWIN,VK_CONTROL,VK_LEFT});break;
-  case MagicMouse::Action::DesktopNext:KeyChord({VK_LWIN,VK_CONTROL,VK_RIGHT});break;
-  case MagicMouse::Action::WindowOverview:KeyChord({VK_LWIN,VK_TAB});break;
+  case MagicMouse::Action::DesktopPrevious:case MagicMouse::Action::DesktopNext:{
+    HWND shell=FindWindowW(L"ShellMensagens",nullptr);
+    if(shell)PostMessageW(shell,RegisterWindowMessageW(L"ShellAbrirPainel"),e.action==MagicMouse::Action::DesktopPrevious?21:22,0);
+    break;
+  }
+  case MagicMouse::Action::WindowOverview:{
+    // Use WacOS Mission Control directly, without invoking Windows Task View.
+    HWND shell=FindWindowW(L"ShellMensagens",nullptr);
+    if(shell)PostMessageW(shell,RegisterWindowMessageW(L"ShellAbrirPainel"),2,0);
+    break;
+  }
   case MagicMouse::Action::SmartZoom:{// Standard Windows app zoom, not macOS's semantic Smart Zoom.
    static HWND zoomWindow=nullptr;static bool zoomed=false;HWND foreground=GetForegroundWindow();if(foreground!=zoomWindow){zoomWindow=foreground;zoomed=false;}
    if(zoomed)KeyChord({VK_CONTROL,WORD('0')});else KeyChord({VK_CONTROL,VK_OEM_PLUS});zoomed=!zoomed;break;}
@@ -59,28 +68,34 @@ static int RunSession(bool observe,HANDLE stop){
  // Read-only handle: this component cannot acquire the kernel takeover lease.
  // Apple's pointer, mechanical buttons and finger-wheel path stay untouched.
  auto preferred=MouseSettings::Read(settingsPath,L"PreferredNatural",L"1");auto native=MouseSettings::NativeNatural(settingsPath);bool wanted=preferred!=L"0";
- if(!native||*native!=wanted)MouseSettings::Direction(nullptr,wanted);
+ if(!observe&&(!native||*native!=wanted))MouseSettings::Direction(nullptr,wanted);
  bool directPointer=GetPrivateProfileIntW(L"Mouse",L"DirectPointer",0,settingsPath.c_str())!=0;DirectMousePointer::State pointer;
- sessionStarts++;MagicMouse::Engine engine;tapMode=GetPrivateProfileIntW(L"Mouse",L"TapToClick",0,settingsPath.c_str())!=0;engine.settings.tapToClick=tapMode;int momentumStrength=std::clamp<int>(GetPrivateProfileIntW(L"Mouse",L"Momentum",38,settingsPath.c_str()),0,100);engine.settings.momentum=momentumStrength>0;engine.settings.decay=.08+.52*momentumStrength/100.;engine.settings.natural=MouseSettings::Natural(settingsPath);bool waitForLift=false;IMT_READ read{IMT_VERSION,0,status.frames};double remainderX=0,remainderY=0;LARGE_INTEGER last{},now{};QueryPerformanceCounter(&last);ULONGLONG heartbeat=GetTickCount64(),start=heartbeat,lastStatus=0;ULONGLONG lastHealthyRead=heartbeat,lastHealthyStatus=heartbeat;unsigned disconnects=0;WriteStatus(observe?"observe":"active");
+ sessionStarts++;MagicMouse::Engine engine;tapMode=GetPrivateProfileIntW(L"Mouse",L"TapToClick",0,settingsPath.c_str())!=0;engine.settings.tapToClick=tapMode;int momentumStrength=std::clamp<int>(GetPrivateProfileIntW(L"Mouse",L"Momentum",38,settingsPath.c_str()),0,100);engine.settings.momentum=directPointer&&momentumStrength>0;engine.settings.decay=.08+.52*momentumStrength/100.;engine.settings.natural=MouseSettings::Natural(settingsPath);bool waitForLift=false;IMT_READ read{IMT_VERSION,0,status.frames};double remainderX=0,remainderY=0;LARGE_INTEGER last{},now{};QueryPerformanceCounter(&last);ULONGLONG heartbeat=GetTickCount64(),start=heartbeat,lastStatus=0;ULONGLONG lastHealthyRead=heartbeat,lastHealthyStatus=heartbeat;unsigned disconnects=0;WriteStatus(observe?"observe":"active");
+ auto interrupt=[&]{
+  if(directPointer&&!observe)EmitPointer(pointer.Release());
+  waitForLift=true;engine.Reset();remainderX=remainderY=0;
+ };
  while(WaitForSingleObject(stop,0)==WAIT_TIMEOUT&&GetTickCount64()-start< (observe?30000ULL:UINT64_MAX)){
   IMT_BATCH batch{};
-  if(!readQuery(read,batch,size)){readRetries++;if(GetTickCount64()-lastHealthyRead>500)break;Sleep(2);continue;}lastHealthyRead=GetTickCount64();
+  if(!readQuery(read,batch,size)){readRetries++;if(GetTickCount64()-lastHealthyRead>100)interrupt();if(GetTickCount64()-lastHealthyRead>500)break;Sleep(2);continue;}lastHealthyRead=GetTickCount64();
   if(batch.version!=IMT_VERSION||batch.count>IMT_BATCH_SIZE||size!=offsetof(IMT_BATCH,records)+batch.count*sizeof(IMT_RECORD))break;
-  if(batch.missed){if(directPointer&&!observe)EmitPointer(pointer.Release());waitForLift=true;engine.Reset();remainderX=remainderY=0;}
+  if(batch.missed)interrupt();
   for(unsigned i=0;i<batch.count;i++){
-   auto& record=batch.records[i];if(record.sequence<=read.afterSequence||record.length>IMT_MAX_REPORT)continue;read.afterSequence=record.sequence;if(directPointer&&!status.devices)continue;
+   auto& record=batch.records[i];if(record.sequence<=read.afterSequence||record.length>IMT_MAX_REPORT)continue;read.afterSequence=record.sequence;if(!status.devices)continue;
+   if(directPointer&&GetTickCount64()-lastHealthyStatus>500){interrupt();break;}
    MagicMouse::Frame frame;if(MagicMouse::Parse(record.bytes,record.length,double(record.qpc)/status.qpcFrequency,frame)){frameCount++;if(directPointer&&!observe)EmitPointer(pointer.Feed(frame));if(waitForLift){if(!frame.hasContacts||!frame.contacts.empty())continue;waitForLift=false;}auto events=engine.Feed(frame);if(!directPointer)std::erase_if(events,[](const auto& event){return event.action==MagicMouse::Action::Wheel;});if(!observe)Emit(events,remainderX,remainderY);}
   }
-  QueryPerformanceCounter(&now);maxLoopGapMs=std::max(maxLoopGapMs,1000.*double(now.QuadPart-last.QuadPart)/status.qpcFrequency);if(!observe)Emit(engine.Tick(double(now.QuadPart-last.QuadPart)/status.qpcFrequency),remainderX,remainderY);last=now;
+  QueryPerformanceCounter(&now);maxLoopGapMs=std::max(maxLoopGapMs,1000.*double(now.QuadPart-last.QuadPart)/status.qpcFrequency);if(!observe&&directPointer)Emit(engine.Tick(double(now.QuadPart-last.QuadPart)/status.qpcFrequency),remainderX,remainderY);last=now;
   if(GetTickCount64()-heartbeat>=80){
    IMT_STATUS nextStatus{};
-   if(!statusQuery(nextStatus,size)){statusRetries++;if(GetTickCount64()-lastHealthyStatus>500)break;heartbeat=GetTickCount64();continue;}
+   if(!statusQuery(nextStatus,size)){statusRetries++;if(GetTickCount64()-lastHealthyStatus>200){interrupt();status.devices=0;}if(GetTickCount64()-lastHealthyStatus>500)break;heartbeat=GetTickCount64();continue;}
    if(nextStatus.version!=IMT_VERSION||nextStatus.qpcFrequency<=0)break;
    status=nextStatus;lastHealthyStatus=GetTickCount64();
-   if(!status.devices){if(directPointer&&!observe)EmitPointer(pointer.Release());engine.Reset();remainderX=remainderY=0;if(++disconnects>100)break;}else disconnects=0;
+   if(status.frames<read.afterSequence){interrupt();read.afterSequence=status.frames;}
+   if(!status.devices){interrupt();if(++disconnects>100)break;}else disconnects=0;
    heartbeat=GetTickCount64();
   }
-  if(GetTickCount64()-lastStatus>=500){momentumStrength=std::clamp<int>(GetPrivateProfileIntW(L"Mouse",L"Momentum",38,settingsPath.c_str()),0,100);engine.settings.momentum=momentumStrength>0;engine.settings.decay=.08+.52*momentumStrength/100.;bool actualNatural=MouseSettings::Natural(settingsPath);if(engine.settings.natural!=actualNatural){engine.Reset();engine.settings.natural=actualNatural;engine.settings.tapToClick=tapMode;remainderX=remainderY=0;waitForLift=true;}bool configured=GetPrivateProfileIntW(L"Mouse",L"TapToClick",0,settingsPath.c_str())!=0;if(configured!=tapMode){tapMode=configured;engine.Reset();engine.settings.tapToClick=tapMode;remainderX=remainderY=0;waitForLift=true;}WriteStatus(observe?"observe":"active",engine.Coasting());lastStatus=GetTickCount64();}
+  if(GetTickCount64()-lastStatus>=500){momentumStrength=std::clamp<int>(GetPrivateProfileIntW(L"Mouse",L"Momentum",38,settingsPath.c_str()),0,100);engine.settings.momentum=directPointer&&momentumStrength>0;engine.settings.decay=.08+.52*momentumStrength/100.;bool actualNatural=MouseSettings::Natural(settingsPath);if(engine.settings.natural!=actualNatural){engine.Reset();engine.settings.natural=actualNatural;engine.settings.tapToClick=tapMode;remainderX=remainderY=0;waitForLift=true;}bool configured=GetPrivateProfileIntW(L"Mouse",L"TapToClick",0,settingsPath.c_str())!=0;if(configured!=tapMode){tapMode=configured;engine.Reset();engine.settings.tapToClick=tapMode;remainderX=remainderY=0;waitForLift=true;}WriteStatus(observe?"observe":"active",engine.Coasting());lastStatus=GetTickCount64();}
   Sleep(8);
  }
  if(directPointer&&!observe)EmitPointer(pointer.Release());
@@ -96,8 +111,8 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,LPWSTR command,int){
  HANDLE singleton=CreateMutexW(nullptr,FALSE,L"Local\\IslandMagicInput.Singleton");if(!singleton)return 5;if(GetLastError()==ERROR_ALREADY_EXISTS){CloseHandle(singleton);return 0;}
  HANDLE stop=CreateEventW(nullptr,TRUE,FALSE,StopName);if(!stop){CloseHandle(singleton);return 5;}
  auto trayThread=MagicMouseTray::Start(stop,settingsPath);
+ auto touchpadThread=observe?std::thread{}:PrecisionTouchpad::Start(stop,settingsPath);
  int result=0;
  do{result=RunSession(observe,stop);if(observe||result==4)break;WriteStatus("waiting-for-driver");}while(WaitForSingleObject(stop,1000)==WAIT_TIMEOUT);
- WriteStatus(result==4?"lease-unavailable":"stopped");SetEvent(stop);trayThread.join();CloseHandle(stop);CloseHandle(singleton);return result;
+ WriteStatus(result==4?"lease-unavailable":"stopped");SetEvent(stop);trayThread.join();if(touchpadThread.joinable())touchpadThread.join();CloseHandle(stop);CloseHandle(singleton);return result;
 }
-

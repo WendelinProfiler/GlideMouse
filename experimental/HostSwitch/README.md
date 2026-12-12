@@ -44,6 +44,8 @@ Protocol research also used the Linux kernel's [hid-magicmouse](https://github.c
 
 ## Automatic takeover and shutdown checks
 
+Windows checks that a Bluetooth radio can be opened before asking the source to release the mouse. A missing radio (including a failed virtual adapter after resume) leaves the source connection untouched and reports adapter unavailability. The native take command repeats this check before changing pairing. This check does not restart Windows, alter driver bindings, or recover a failed Bluetooth proxy by itself.
+
 The target watches a previously assigned peer and can claim the mouse after repeated peer-unavailable observations, even without recent keyboard activity. Startup also provides a bounded initial claim window. A failed attempt has a cooldown measured from its completion. Loss of network alone cannot release a mouse held by a still-running source.
 
 The Mac menu helper handles launchd SIGTERM directly as well as application termination. It stops its managed observer and performs device-scoped native removal, with a bounded shutdown deadline; it does not launch a new Bluetooth command during logout. Windows accepts WM_QUERYENDSESSION immediately and performs bounded cleanup on WM_ENDSESSION.

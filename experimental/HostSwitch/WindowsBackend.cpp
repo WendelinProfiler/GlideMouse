@@ -13,6 +13,7 @@
 #include "../../src/MouseConnectionPipe.h"
 #include "../../src/MouseConnectionState.h"
 #include "../../src/MouseUsbShared.h"
+#include "NativeMouseLink.h"
 using namespace winrt;
 using namespace Windows::Devices::Enumeration;
 static void Phase(const char* phase);
@@ -82,7 +83,12 @@ static bool InputReady(uint64_t address,const std::wstring& ini){
  auto heartbeat=wcstoull(tick,nullptr,10),now=GetTickCount64();
  return wcscmp(mode,L"active")==0&&heartbeat&&now>=heartbeat&&now-heartbeat<2500;
 }
-static DWORD PairNativeEndpoint(uint64_t address){
+static int NativeStatus(uint64_t address){
+ MouseUsbReader reader;
+ if(reader.Open(address)&&reader.TouchReady())return Reply(true,"Connected; touch report verified",true,true);
+ puts("{\"Ok\":true,\"Message\":\"Connected; waiting for first touch report\",\"Connected\":true,\"DriverReady\":false,\"WaitingForInput\":true}");
+ return 0;
+}static DWORD PairNativeEndpoint(uint64_t address){
  struct RadioScope {HANDLE radio=nullptr;HBLUETOOTH_RADIO_FIND find=nullptr;~RadioScope(){if(radio)CloseHandle(radio);if(find)BluetoothFindRadioClose(find);}} selected;
  BLUETOOTH_FIND_RADIO_PARAMS radios{sizeof(radios)};selected.find=BluetoothFindFirstRadio(&radios,&selected.radio);
  if(!selected.find)return GetLastError();
@@ -131,36 +137,63 @@ static int TakeWithFreshPairing(uint64_t address,const std::wstring& ini){
  if(profile){char message[150];sprintf_s(message,"Could not select the GlideMouse input path (error %lu)",profile);return Reply(false,message);}
  if(!native){DWORD closed=ConnectionPipe::Command(1);if(closed!=ERROR_SUCCESS&&closed!=ERROR_NOT_CONNECTED)return Reply(false,"Could not settle the newly paired mouse link");}
  Phase("Connect the new Windows bond through GlideMouse");
+ if(native)MouseLink::Begin();
  DWORD linked=ConnectionPipe::Command(2);
  if(linked!=ERROR_SUCCESS&&linked!=ERROR_IO_PENDING)return Reply(false,"The new mouse pairing could not start its GlideMouse connection");
- if(native){DWORD activated=ConnectionPipe::Command(8);if(activated!=ERROR_SUCCESS&&activated!=ERROR_BUSY)return Reply(false,"The encrypted mouse link could not activate GlideMouse");}
- for(int wait=0;wait<80;wait++){
+  // Command 2 may finish asynchronously. A connected ACL alone does not mean
+ // both the encrypted channel and our report reader have settled.
+ DWORD activated=ERROR_SUCCESS;
+ unsigned tries=0;
+ const auto deadline=GetTickCount64()+10000;
+ for(int wait=0;wait<80&&GetTickCount64()<deadline;wait++){
   BLUETOOTH_DEVICE_INFO info{sizeof(info)};bool connected=MouseConnectionState::Query(address,info)==ERROR_SUCCESS&&info.fConnected;
-  if(connected&&ConnectionPipe::Command(5)==ERROR_SUCCESS&&InputReady(address,ini))return Reply(true,"Connected; Windows pairing and the complete GlideMouse input path verified",true,true);
-  Sleep(100);
+  if(connected&&InputReady(address,ini)&&(MouseLink::Assigned(address)||ConnectionPipe::Command(5)==ERROR_SUCCESS))return NativeStatus(address);
+  if(native&&connected&&info.fAuthenticated&&tries<3&&wait>=int(tries*5)){
+   const DWORD raw=ConnectionPipe::Command(5);
+   if(raw==ERROR_DEVICE_NOT_AVAILABLE){
+    activated=ConnectionPipe::Command(8);
+    char detail[128];sprintf_s(detail,"GlideMouse activation attempt %u result=%lu",++tries,activated);Phase(detail);
+    if(activated==ERROR_SUCCESS)tries=3;
+    else if(activated!=ERROR_BUSY&&activated!=ERROR_IO_PENDING&&activated!=ERROR_NOT_READY&&activated!=ERROR_NOT_CONNECTED&&activated!=ERROR_DEVICE_NOT_AVAILABLE&&
+            activated!=ERROR_RETRY&&activated!=ERROR_TIMEOUT&&activated!=ERROR_DEVICE_NOT_CONNECTED&&activated!=ERROR_INVALID_STATE)
+     return Reply(false,"The encrypted mouse link could not activate GlideMouse");
+   }
+  }
+   Sleep(100);
  }
  BLUETOOTH_DEVICE_INFO current{sizeof(current)};bool connected=MouseConnectionState::Query(address,current)==ERROR_SUCCESS&&current.fConnected;
  return Reply(false,"The new pairing is present, but GlideMouse touch input is not ready",connected,false);
 }
 int wmain(int argc,wchar_t** argv){
  if(argc!=2)return Reply(false,"Expected one mouse action");
- std::wstring action=argv[1];if(action!=L"--status"&&action!=L"--release"&&action!=L"--release-fast"&&action!=L"--take"&&action!=L"--pair-only"&&action!=L"--prepare")return 64;
- trace=action!=L"--status";Phase("Start");
+ std::wstring action=argv[1];if(action!=L"--maintain"&&action!=L"--status"&&action!=L"--preflight"&&action!=L"--release"&&action!=L"--release-fast"&&action!=L"--take"&&action!=L"--pair-only"&&action!=L"--prepare")return 64;
+ trace=action!=L"--maintain"&&action!=L"--status";Phase("Start");
  init_apartment();
  try{
   wchar_t local[MAX_PATH]{},text[32]{};if(!GetEnvironmentVariableW(L"LOCALAPPDATA",local,MAX_PATH))return Reply(false,"User profile unavailable");
   std::wstring ini=std::wstring(local)+L"\\IslandMagicMouse\\settings.ini";
   GetPrivateProfileStringW(L"Mouse",L"Address",L"0",text,32,ini.c_str());auto address=wcstoull(text,nullptr,16);
   if(!address||address>0xffffffffffffULL)return Reply(false,"Select a Magic Mouse in GlideMouse first");
+  if(action==L"--maintain")return MouseLink::Run(address);
   bool freshPairing=GetPrivateProfileIntW(L"Mouse",L"HostSwitchFreshPairing",0,ini.c_str())!=0;
+  if(action==L"--preflight"||action==L"--take"){
+   BLUETOOTH_FIND_RADIO_PARAMS parameters{sizeof(parameters)};HANDLE radio=nullptr;
+   auto find=BluetoothFindFirstRadio(&parameters,&radio);
+   if(!find){Phase("Windows Bluetooth radio unavailable; preserve source ownership");return Reply(false,"Windows Bluetooth adapter is unavailable; the other computer keeps the mouse");}
+   CloseHandle(radio);BluetoothFindRadioClose(find);
+   if(action==L"--preflight")return Reply(true,"Windows Bluetooth adapter is available");
+  }
   std::unique_ptr<TargetAuthentication> authentication;
   if(action==L"--take"&&!freshPairing){
    authentication=std::make_unique<TargetAuthentication>(address);
    if(authentication->Start()!=ERROR_SUCCESS)return Reply(false,"Could not register the mouse authentication handler in the user session");
   }
   BLUETOOTH_DEVICE_INFO info{sizeof(info)};bool connected=MouseConnectionState::Query(address,info)==ERROR_SUCCESS&&info.fConnected;
-  bool filter=connected&&ConnectionPipe::Command(5)==ERROR_SUCCESS;
+  bool assigned=connected&&MouseLink::Assigned(address);
+  bool filter=connected&&(assigned?InputReady(address,ini):ConnectionPipe::Command(5)==ERROR_SUCCESS);
+  if(assigned&&filter&&(action==L"--take"||action==L"--status"))MouseLink::Begin();
   bool driver=filter&&InputReady(address,ini);
+  if(driver&&assigned&&(action==L"--status"||action==L"--take"))return NativeStatus(address);
   if(action==L"--status")return Reply(true,driver?"Connected; GlideMouse driver is active":connected?"Connected; GlideMouse driver is not active":"Not connected",connected,driver);
   if(action==L"--prepare")return Reply(ConnectionPipe::Command(13)==ERROR_SUCCESS,"Configure the scoped direct mouse profile",connected,driver);
   if(action==L"--pair-only"){
@@ -171,8 +204,9 @@ int wmain(int argc,wchar_t** argv){
   }
   if(action==L"--take"&&connected&&driver)return Reply(true,"Connected; GlideMouse driver is active",true,true);
   if(action==L"--take"&&connected&&filter)return Reply(false,"GlideMouse is waiting for finger input; pairing has not been changed",true,false);
-  if(action==L"--take"&&freshPairing)return TakeWithFreshPairing(address,ini);
+  if(action==L"--take"&&freshPairing){MouseLink::End();return TakeWithFreshPairing(address,ini);}
   if(action==L"--release"||action==L"--release-fast"){
+   MouseLink::End();
    if(connected&&action!=L"--release-fast"){
     // A missing finger report is not a missing HID transport. Give the
     // control channel time to finish without requiring the user to scroll.
@@ -185,6 +219,7 @@ int wmain(int argc,wchar_t** argv){
     }
    }
    DWORD held=ConnectionPipe::Command(10);
+   MouseLink::End();
    if(held!=ERROR_SUCCESS){
     char detail[160];sprintf_s(detail,"Mouse-side release result=%lu; keep the scoped reconnect hold and close only this mouse ACL",held);Phase(detail);
     // A connected mouse may not yet have its HID control channel. The broker
